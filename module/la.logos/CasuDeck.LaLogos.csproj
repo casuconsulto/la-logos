@@ -35,6 +35,12 @@
     <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
   </PropertyGroup>
   <ItemGroup>
+    <!-- ui automation client for the editable-focus
+         probe (FocusProbe); framework assemblies, ship
+         with the windowsdesktop runtime the host
+         already carries, nothing extra in the zip. -->
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
     <ProjectReference Include="..\CasuDeck.Contracts.Reference\CasuDeck.Contracts.Reference.csproj" Private="false"
                       GlobalPropertiesToRemove="Version;InformationalVersion" />
     <ProjectReference Include="..\..\shell\Logos.Core\Logos.Core.csproj"

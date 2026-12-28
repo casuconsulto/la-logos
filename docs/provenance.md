@@ -83,3 +83,12 @@ current rule only; this file keeps the quotes and dates.
   toggle-stop of the dead take. fixes: POST /control
   load/unload/enable/disable + module settings sync; abort/reset
   on any pipeline start failure.
+- 2026-12-27 ~22:46 cst, relayed task (casu-deck lane):
+  "spec/slice la.logos dictation editable focus detection
+  UIA don't fire if not editable fallback uncertain."
+  tacitus framing, unratified: three verdicts
+  (editable/not/uncertain), default mode `known` blocks
+  only confident non-editable and uncertain falls back to
+  firing (pre-gate behavior), `strict`/`off` as ini
+  modes, gate at take start and insert. oz to confirm
+  defaults after device miles.

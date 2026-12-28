@@ -151,6 +151,20 @@ namespace CasuDeck.LaLogos
             new ModuleSettingsRowDescriptor
             {
                 Section = LogosSettings.Section,
+                Key = "focus_gate",
+                Label = "editable focus gate",
+                Group = "logos",
+                Kind = "text",
+                Default = "known",
+                Help = "known: don't dictate when focus " +
+                    "confidently can't take text (button, " +
+                    "list, read-only field); uncertain " +
+                    "focus still fires. strict: uncertain " +
+                    "blocks too. off: never gate",
+            },
+            new ModuleSettingsRowDescriptor
+            {
+                Section = LogosSettings.Section,
                 Key = "chunked_decode",
                 Label = "chunked decode",
                 Group = "logos",
@@ -946,6 +960,47 @@ namespace CasuDeck.LaLogos
         {
             _takePipeline = _edges?.CurrentPipeline
                 ?? Pipelines.DefaultId;
+            // editable-focus gate: an insert pipeline
+            // does not fire when uia confidently says
+            // focus cannot take text (button, list,
+            // read-only field) — the take would insert
+            // nowhere or spray shortcuts. uncertain
+            // focus fires in known mode (the default);
+            // strict blocks it too. probe budget sits
+            // inside the pre-roll window, so a passing
+            // press loses no audio. a blocked press
+            // resets gesture state like a failed start:
+            // key still down, release swallowed; toggle
+            // back to idle. overlay-sink pipelines
+            // (Insert false) never gate.
+            if (_settings.FocusGate != FocusGateMode.Off
+                && Pipelines.Get(_takePipeline).Insert)
+            {
+                var decision = FocusProbe.Probe();
+                if (!FocusGate.ShouldFire(
+                    decision, _settings.FocusGate))
+                {
+                    _host?.Log(
+                        "la.logos: take not started, " +
+                        "focus not editable (" +
+                        decision.Reason + ", gate " +
+                        FocusGate.ModeName(
+                            _settings.FocusGate) + ")");
+                    Toast(
+                        "la.logos: not dictating",
+                        "focus isn't editable (" +
+                        decision.Reason +
+                        ") — click into a text field, " +
+                        "or set [logos] focus_gate=off.",
+                        error: false);
+                    Apply(_edges?.AbortTake()
+                        ?? GestureAction.None);
+                    _overlay?.Hide();
+                    SyncEscArmed();
+                    UpdateChip();
+                    return;
+                }
+            }
             _take.Begin(_preRoll.Snapshot());
             _feedCursor = 0;
             _streamInsertedChars = 0;
@@ -1049,7 +1104,7 @@ namespace CasuDeck.LaLogos
                 {
                     if (segment.Length == 0) continue;
                     var ins = await Inserter.InsertAsync(
-                        segment);
+                        segment, _settings.FocusGate);
                     if (ins.Ok)
                     {
                         _streamInsertedAny = true;
@@ -1171,7 +1226,7 @@ namespace CasuDeck.LaLogos
                 {
                     if (segment.Length == 0) continue;
                     var ins = await Inserter.InsertAsync(
-                        segment);
+                        segment, _settings.FocusGate);
                     if (ins.Ok)
                     {
                         _streamInsertedAny = true;
@@ -1184,11 +1239,34 @@ namespace CasuDeck.LaLogos
                     && _streamInsertedAny)
                 {
                     // swap streamed span for parakeet's
-                    // full-take decode.
-                    if (Native.SendBackspaces(
-                        _streamInsertedChars))
-                        await Inserter.InsertAsync(
-                            sresult.ReplaceText);
+                    // full-take decode. focus gate probes
+                    // before the backspaces: a blocked
+                    // replace leaves the streamed text in
+                    // place instead of deleting it and
+                    // then refusing to insert.
+                    var replaceDecision =
+                        _settings.FocusGate
+                            == FocusGateMode.Off
+                        ? null
+                        : FocusProbe.Probe();
+                    if (replaceDecision == null
+                        || FocusGate.ShouldFire(
+                            replaceDecision,
+                            _settings.FocusGate))
+                    {
+                        if (Native.SendBackspaces(
+                            _streamInsertedChars))
+                            await Inserter.InsertAsync(
+                                sresult.ReplaceText);
+                    }
+                    else
+                    {
+                        _host?.Log(
+                            "la.logos: final replace " +
+                            "skipped, focus not " +
+                            "editable (" +
+                            replaceDecision.Reason + ")");
+                    }
                 }
                 if (sendEnter && _streamInsertedAny)
                     Native.SendEnter();
@@ -1203,7 +1281,8 @@ namespace CasuDeck.LaLogos
                     async segment =>
                     {
                         if (_drained) return;
-                        var ins = await Inserter.InsertAsync(segment);
+                        var ins = await Inserter.InsertAsync(
+                            segment, _settings.FocusGate);
                         if (ins.Ok) insertedAny = true;
                         else insertError = ins.Error;
                     }, _takePipeline);
@@ -1285,7 +1364,8 @@ namespace CasuDeck.LaLogos
             }
             if (string.IsNullOrEmpty(result.Text)) return;
             var inserted =
-                await Inserter.InsertAsync(result.Text);
+                await Inserter.InsertAsync(
+                    result.Text, _settings.FocusGate);
             if (!inserted.Ok)
             {
                 Toast(

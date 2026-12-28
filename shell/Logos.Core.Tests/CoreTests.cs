@@ -279,6 +279,123 @@ public class InsertionTests
     }
 }
 
+public class FocusGateTests
+{
+    private static FocusFacts Facts(
+        string type = "", string className = "",
+        bool? enabled = true, bool hasValue = false,
+        bool? valueReadOnly = null, bool hasText = false,
+        bool caret = false, bool failed = false) =>
+        new(type, className, enabled, hasValue,
+            valueReadOnly, hasText, caret, failed);
+
+    [Fact]
+    public void WritableValueAndEditAreEditable()
+    {
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "ControlType.Edit", hasValue: true,
+                valueReadOnly: false)).Verdict);
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts("Edit")).Verdict);
+        // searchable combobox exposing a writable value
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "ComboBox", hasValue: true,
+                valueReadOnly: false)).Verdict);
+    }
+
+    [Fact]
+    public void ReadOnlyAndKnownNonTextBlockInKnownMode()
+    {
+        var readOnly = FocusGate.Classify(Facts(
+            "Edit", hasValue: true, valueReadOnly: true,
+            caret: true));
+        Assert.Equal(FocusVerdict.NotEditable,
+            readOnly.Verdict);
+        Assert.False(FocusGate.ShouldFire(
+            readOnly, FocusGateMode.Known));
+        foreach (var type in new[]
+            { "Button", "ListItem", "CheckBox", "Text",
+              "MenuItem", "TabItem" })
+        {
+            var d = FocusGate.Classify(Facts(type));
+            Assert.Equal(FocusVerdict.NotEditable,
+                d.Verdict);
+            Assert.False(FocusGate.ShouldFire(
+                d, FocusGateMode.Known));
+            Assert.True(FocusGate.ShouldFire(
+                d, FocusGateMode.Off));
+        }
+        Assert.Equal(FocusVerdict.NotEditable,
+            FocusGate.Classify(Facts(
+                "Edit", enabled: false)).Verdict);
+    }
+
+    [Fact]
+    public void UncertainFiresInKnownBlocksInStrict()
+    {
+        // pane/window/custom/document/combobox without a
+        // value pattern, and a failed probe: uia cannot
+        // tell, fallback is today's behavior.
+        foreach (var facts in new[]
+            {
+                Facts("Pane"), Facts("Window"),
+                Facts("Custom"), Facts("Document",
+                    hasText: true),
+                Facts("ComboBox"), Facts(""),
+                Facts(failed: true),
+            })
+        {
+            var d = FocusGate.Classify(facts);
+            Assert.Equal(FocusVerdict.Uncertain,
+                d.Verdict);
+            Assert.True(FocusGate.ShouldFire(
+                d, FocusGateMode.Known));
+            Assert.False(FocusGate.ShouldFire(
+                d, FocusGateMode.Strict));
+            Assert.True(FocusGate.ShouldFire(
+                d, FocusGateMode.Off));
+        }
+    }
+
+    [Fact]
+    public void CaretAndEditorClassBeatVagueType()
+    {
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "Pane", caret: true)).Verdict);
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "Custom", className: "Scintilla")).Verdict);
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "", className: "ConsoleWindowClass"))
+                .Verdict);
+        Assert.Equal(FocusVerdict.Editable,
+            FocusGate.Classify(Facts(
+                "Document", className: "RichEdit50W"))
+                .Verdict);
+    }
+
+    [Fact]
+    public void ModeParsingDefaultsKnown()
+    {
+        Assert.Equal(FocusGateMode.Off,
+            FocusGate.ParseMode("off"));
+        Assert.Equal(FocusGateMode.Strict,
+            FocusGate.ParseMode(" Strict "));
+        Assert.Equal(FocusGateMode.Known,
+            FocusGate.ParseMode("known"));
+        Assert.Equal(FocusGateMode.Known,
+            FocusGate.ParseMode(""));
+        Assert.Equal(FocusGateMode.Known,
+            FocusGate.ParseMode(null));
+        Assert.Equal(FocusGateMode.Known,
+            FocusGate.ParseMode("banana"));
+    }
+}
+
 public class BrainClientTests
 {
     [Fact]

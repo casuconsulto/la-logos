@@ -17,8 +17,26 @@ internal static class Inserter
 {
     public sealed record Result(bool Ok, string How, string Error);
 
-    public static async Task<Result> InsertAsync(string text)
+    // focus is re-probed at insert time, not just at
+    // take start: focus can move during the take or the
+    // decode, and paste/keystrokes into a button or a
+    // game are shortcut spray. a blocked insert reports
+    // failure with the reason named; the text stays in
+    // the brain's take record. uncertain focus inserts
+    // in known mode — the fallback is today's behavior.
+    public static async Task<Result> InsertAsync(
+        string text,
+        FocusGateMode gate = FocusGateMode.Off)
     {
+        if (gate != FocusGateMode.Off
+            && !string.IsNullOrEmpty(text))
+        {
+            var decision = FocusProbe.Probe();
+            if (!FocusGate.ShouldFire(decision, gate))
+                return new Result(false, "focus gate",
+                    "focus not editable (" +
+                    decision.Reason + ")");
+        }
         var clipboardUsable = true;
         string saved = null;
         try

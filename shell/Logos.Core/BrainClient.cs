@@ -327,6 +327,13 @@ public sealed class ShellSettings
     // parakeet's full-take decode. default off: backspace
     // replacement in a live document is opt-in.
     public bool StreamingFinalReplace { get; set; } = false;
+    // editable-focus gate ([logos] focus_gate): known
+    // blocks a take/insert only when uia confidently
+    // says focus cannot take text; uncertain focus
+    // fires, as before the gate existed. strict also
+    // blocks uncertain; off disables. see FocusGate.
+    public FocusGateMode FocusGate { get; set; } =
+        FocusGateMode.Known;
     public string ModelDir { get; set; } = "";   // parakeet dir; control-loaded live
     public string PhonemeModelDir { get; set; } = "";
     public string StreamingModelDir { get; set; } = "";

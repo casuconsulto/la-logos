@@ -51,6 +51,10 @@ namespace CasuDeck.LaLogos
                 && TryParseBool(replace, out var replaceOn))
                 settings.StreamingFinalReplace = replaceOn;
 
+            if (TryGet(values, "focus_gate", out var gate))
+                settings.FocusGate =
+                    FocusGate.ParseMode(gate);
+
             if (TryGet(values, "model_dir", out var modelDir))
                 settings.ModelDir = modelDir;
 
