@@ -718,6 +718,25 @@ namespace CasuDeck.LaLogos
                     _settings.StreamingModelDir,
                     prev?.StreamingModelDir),
             };
+            // wait for the brain to answer before
+            // syncing (dec 27 2026): on shell swap the
+            // new brain binds 47841 only after its boot
+            // model load, and the overlap predecessor
+            // may hold the port briefly -- syncing into
+            // that window toasted "model not loaded"
+            // (connection refused) for models the brain
+            // then booted resident anyway. poll status
+            // up to 90s; a brain still down after that
+            // gets the plain failure toast per row.
+            for (var waited = 0; waited < 90 && !_drained;
+                 waited += 2)
+            {
+                var status = await _brain.GetStatusAsync();
+                if (_drained) return;
+                if (status.Reachable) break;
+                await Task.Delay(2000);
+            }
+            if (_drained) return;
             foreach (var (pipeline, dir, old) in rows)
             {
                 if (!all && dir == old
