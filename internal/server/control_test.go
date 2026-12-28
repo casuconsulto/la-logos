@@ -129,3 +129,44 @@ func TestControlLoadFailureKeepsState(t *testing.T) {
 		t.Fatalf("dictation disturbed: %+v", def)
 	}
 }
+
+// idempotent load (dec 27 2026): re-asking for the
+// resident model with the same config must not spawn
+// a second load; a different dir still reloads.
+func TestControlLoadIdempotentWhenResident(t *testing.T) {
+	srv, h := controlServer(t)
+	loads := 0
+	srv.RegisterModelLoader(
+		func(ctx context.Context, model, dir, python string, threads int) (asr.Recognizer, error) {
+			loads++
+			return asr.Fake{Text: "loaded " + model}, nil
+		},
+		map[string]ModelConfig{
+			"parakeet": {ModelDir: `C:\models\parakeet`, Python: "python", Threads: 4},
+		})
+	// boot recognizer is resident+ready (Fake) with the
+	// seeded config: same dir/python = no load at all.
+	rec := post(t, h, "/control",
+		`{"action":"load","pipeline":"dictation","model_dir":"c:\\models\\parakeet\\","python":"python"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotent load = %d %s", rec.Code, rec.Body)
+	}
+	if loads != 0 {
+		t.Fatalf("loader ran %d times for resident model, want 0", loads)
+	}
+	// different dir: real reload.
+	rec = post(t, h, "/control",
+		`{"action":"load","pipeline":"dictation","model_dir":"c:\\models\\other","python":"python"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reload = %d %s", rec.Code, rec.Body)
+	}
+	if loads != 1 {
+		t.Fatalf("loader ran %d times after dir change, want 1", loads)
+	}
+	// repeat of the new config: idempotent again.
+	rec = post(t, h, "/control",
+		`{"action":"load","pipeline":"dictation","model_dir":"c:\\models\\other","python":"python"}`)
+	if rec.Code != http.StatusOK || loads != 1 {
+		t.Fatalf("second idempotent load = %d loads=%d, want 200/1", rec.Code, loads)
+	}
+}

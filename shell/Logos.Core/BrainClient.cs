@@ -8,12 +8,22 @@ namespace Logos.Core;
 public sealed class BrainClient
 {
     private readonly HttpClient _http;
+    // control load spawns a model worker: the brain
+    // budgets 120s for it (control.go), so the client
+    // must outwait that, not the 30s take budget. a
+    // 30s cap here toasted "dictation model not
+    // loaded" on every shell swap while the load it
+    // abandoned kept running brain-side (dec 27 2026).
+    public const int ControlTimeoutSeconds = 150;
+    private readonly HttpClient _controlHttp;
     public string BaseUrl { get; set; }
 
     public BrainClient(string baseUrl)
     {
         BaseUrl = baseUrl.TrimEnd('/');
         _http = new HttpClient(CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+        _controlHttp = new HttpClient(CreateHandler())
+            { Timeout = TimeSpan.FromSeconds(ControlTimeoutSeconds) };
     }
 
     // the brain is loopback-only by contract, so a proxy is never wanted.
@@ -214,7 +224,7 @@ public sealed class BrainClient
             });
             using var content = new StringContent(
                 json, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync(
+            using var resp = await _controlHttp.PostAsync(
                 BaseUrl + "/control", content);
             if (resp.IsSuccessStatusCode)
                 return new ControlResult(true, "");

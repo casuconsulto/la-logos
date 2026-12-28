@@ -407,6 +407,16 @@ public class BrainClientTests
         Assert.False(handler.UseProxy);
         Assert.Equal(TimeSpan.FromSeconds(5), handler.ConnectTimeout);
     }
+
+    [Fact]
+    public void ControlTimeoutOutwaitsBrainLoadBudget()
+    {
+        // brain control load budgets 120s (control.go);
+        // the client cap must exceed it or a slow model
+        // load toasts "not loaded" while still loading
+        // (dec 27 2026 dictation timeout).
+        Assert.True(BrainClient.ControlTimeoutSeconds > 120);
+    }
 }
 
 public class SettingsTests

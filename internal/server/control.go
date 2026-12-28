@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -185,6 +186,26 @@ func (s *Server) controlLoad(r *http.Request, req controlRequest) error {
 	if cfg.ModelDir == "" {
 		return fmt.Errorf("model %q dir not set: control load needs model_dir", model)
 	}
+	// idempotent load (dec 27 2026): the module syncs
+	// model dirs on every activate, so a shell swap
+	// re-asked for the parakeet model already resident
+	// from boot -- a second worker load contending
+	// with phoneme/streaming, blowing the client's
+	// timeout and toasting "model not loaded" for a
+	// model that was loaded all along. same effective
+	// config + resident + ready = already done.
+	s.mu.Lock()
+	stored := s.modelConfigs[model]
+	resident := s.models[model]
+	s.mu.Unlock()
+	if resident != nil && sameModelConfig(stored, cfg) {
+		if ready, _ := resident.Ready(); ready {
+			for _, def := range s.pipelinesForModel(model) {
+				_ = s.pipelines.SetAvailable(def.ID, true, "")
+			}
+			return nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	rec, err := loader(ctx, model, cfg.ModelDir, cfg.Python, cfg.Threads)
@@ -241,4 +262,17 @@ func (s *Server) controlUnload(req controlRequest) error {
 			"model "+model+" unloaded by control message; set its model directory to load it live")
 	}
 	return nil
+}
+
+// sameModelConfig compares load parameters the way
+// windows paths compare: cleaned, case-insensitive.
+func sameModelConfig(a, b ModelConfig) bool {
+	clean := func(dir string) string {
+		return filepath.Clean(
+			strings.ReplaceAll(dir, `\`, "/"))
+	}
+	return strings.EqualFold(
+		clean(a.ModelDir), clean(b.ModelDir)) &&
+		strings.EqualFold(a.Python, b.Python) &&
+		a.Threads == b.Threads
 }
