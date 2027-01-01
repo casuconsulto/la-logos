@@ -124,3 +124,23 @@ func TestChunkedStopStreamsSegmentsInOrder(t *testing.T) {
 		t.Fatalf("take record: %v", take)
 	}
 }
+
+func TestTrimSilenceRangeCutsLongTail(t *testing.T) {
+	// 0.5s pre-roll, 2s speech, 3s trailing pause before release
+	samples := append(make([]int16, 8000), speechSilence(2, 3)...)
+	r := trimSilenceRange(samples)
+	// speech ends at 2.5s; kept tail is the pad, not the pause
+	if tail := r.end - int(2.5*16000); tail < 0 || tail > trimPadMs*16+chunkFrameSamples {
+		t.Fatalf("trailing kept %d samples, want ~%dms pad", tail, trimPadMs)
+	}
+	if head := int(0.5*16000) - r.start; head < 0 || head > trimPadMs*16+chunkFrameSamples {
+		t.Fatalf("leading kept %d samples, want ~%dms pad", head, trimPadMs)
+	}
+	// pure silence and tight takes pass through whole
+	if r := trimSilenceRange(make([]int16, 16000)); r.start != 0 || r.end != 16000 {
+		t.Fatalf("silence range = %v, want whole", r)
+	}
+	if r := trimSilenceRange(speechSilence(2)); r.start != 0 || r.end != 32000 {
+		t.Fatalf("tight range = %v, want whole", r)
+	}
+}

@@ -387,6 +387,15 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, def pipeline
 		writeError(w, http.StatusServiceUnavailable, err)
 		return
 	}
+	// trim pre-roll / release-pause silence before decode: a long
+	// non-speech tail is where parakeet invents a trailing filler
+	// ("yeah" not said). stored take keeps the original audio.
+	if samples := wavSamples16(audio); len(samples) > 0 {
+		if r := trimSilenceRange(samples); r.end-r.start >= asr.MinSamples &&
+			(r.start > 0 || r.end < len(samples)) {
+			_ = os.WriteFile(path, encodeWav16(samples[r.start:r.end]), 0o600)
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
 	defer cancel()
 	result, err := recog.Transcribe(ctx, path)

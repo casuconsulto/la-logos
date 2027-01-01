@@ -183,3 +183,37 @@ func quietestFrame(samples []int16, silent []bool, lo, hi int) int {
 	}
 	return best
 }
+
+// trimSilenceRange returns the speech span of a take with a small
+// silence pad kept at both ends. the one-block decode path fed the
+// raw take -- pre-roll silence in front, however long oz paused
+// before releasing caps behind -- straight to parakeet, and a long
+// non-speech tail is where transducer models invent a filler word
+// (trailing "yeah" not said, oz 2027-01-01). chunked decode never
+// had it: segments already carry only chunkPad of silence. pure
+// silence (or no trim needed) returns the whole take unchanged.
+const trimPadMs = 240
+
+func trimSilenceRange(samples []int16) segmentRange {
+	frames := (len(samples) + chunkFrameSamples - 1) / chunkFrameSamples
+	first, last := -1, -1
+	for f := 0; f < frames; f++ {
+		lo := f * chunkFrameSamples
+		hi := min(lo+chunkFrameSamples, len(samples))
+		var sum float64
+		for _, s := range samples[lo:hi] {
+			sum += float64(s) * float64(s)
+		}
+		if math.Sqrt(sum/float64(hi-lo)) >= chunkSilenceRMS {
+			if first < 0 {
+				first = f
+			}
+			last = f
+		}
+	}
+	if first < 0 {
+		return segmentRange{0, len(samples)}
+	}
+	pad := trimPadMs / (chunkFrameSamples * 1000 / 16000)
+	return frameRange(last+1, first, pad, frames, len(samples))
+}
