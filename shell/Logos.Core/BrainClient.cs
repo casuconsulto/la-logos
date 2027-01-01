@@ -349,6 +349,15 @@ public sealed class ShellSettings
     public string StreamingModelDir { get; set; } = "";
     public string Python { get; set; } = "python";
 
+    // the settings default spellings: nobody picked an
+    // interpreter, so generic must never clobber the
+    // venv the brain resolved at boot (oz jan 1).
+    public static bool IsGenericPython(string? python) =>
+        string.IsNullOrWhiteSpace(python)
+        || python.Trim().ToLowerInvariant() is
+            "python" or "python3"
+            or "python.exe" or "python3.exe";
+
     public string ToJson() => JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
 
     public static ShellSettings FromJson(string json)

@@ -170,3 +170,37 @@ func TestControlLoadIdempotentWhenResident(t *testing.T) {
 		t.Fatalf("second idempotent load = %d loads=%d, want 200/1", rec.Code, loads)
 	}
 }
+
+// oz jan 1: control sync sends the settings-default
+// "python"; that must not defeat idempotent load against
+// a resident model booted under the resolved venv, nor
+// clobber the stored interpreter on a real reload.
+func TestControlLoadGenericPythonKeepsResident(t *testing.T) {
+	srv, h := controlServer(t)
+	loads := 0
+	var gotPython string
+	srv.RegisterModelLoader(
+		func(ctx context.Context, model, dir, python string, threads int) (asr.Recognizer, error) {
+			loads++
+			gotPython = python
+			return asr.Fake{Text: "loaded " + model}, nil
+		},
+		map[string]ModelConfig{
+			"zipa": {ModelDir: `C:\models\zipa`, Python: `C:\venv\python.exe`, Threads: 2},
+		})
+	srv.models["zipa"] = asr.Fake{Text: "resident"}
+	rec := post(t, h, "/control",
+		`{"action":"load","pipeline":"phoneme","model_dir":"c:\\models\\zipa","python":"python"}`)
+	if rec.Code != http.StatusOK || loads != 0 {
+		t.Fatalf("generic-python sync = %d loads=%d %s, want 200/0", rec.Code, loads, rec.Body)
+	}
+	// dir change reloads, still under the stored venv.
+	rec = post(t, h, "/control",
+		`{"action":"load","pipeline":"phoneme","model_dir":"c:\\models\\zipa2","python":"python"}`)
+	if rec.Code != http.StatusOK || loads != 1 {
+		t.Fatalf("reload = %d loads=%d %s", rec.Code, loads, rec.Body)
+	}
+	if gotPython != `C:\venv\python.exe` {
+		t.Fatalf("reload python = %q, want stored venv", gotPython)
+	}
+}

@@ -408,6 +408,20 @@ public class BrainClientTests
         Assert.Equal(TimeSpan.FromSeconds(5), handler.ConnectTimeout);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("python")]
+    [InlineData("python3")]
+    [InlineData("Python.exe")]
+    public void GenericPythonIsSettingsDefault(string python)
+    {
+        // oz jan 1: generic must not clobber the brain's
+        // resolved venv on control sync.
+        Assert.True(ShellSettings.IsGenericPython(python));
+        Assert.False(ShellSettings.IsGenericPython(
+            @"C:\venv\python.exe"));
+    }
+
     [Fact]
     public void ControlTimeoutOutwaitsBrainLoadBudget()
     {

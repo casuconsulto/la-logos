@@ -198,8 +198,9 @@ namespace CasuDeck.LaLogos
                 Help = "zipa phoneme model directory " +
                     "(model.int8.onnx + tokens.txt) for " +
                     "the phoneme/ipa-words pipelines; " +
-                    "empty means those pipelines are " +
-                    "unavailable; applies live via " +
+                    "empty auto-discovers under " +
+                    "Documents/la-logos-models; " +
+                    "applies live via " +
                     "brain control message",
             },
             new ModuleSettingsRowDescriptor
@@ -214,7 +215,9 @@ namespace CasuDeck.LaLogos
                     "directory (encoder/decoder/joiner " +
                     "chunk-16-left-128 int8 + tokens.txt) " +
                     "for the streaming pipeline; empty " +
-                    "means unavailable; applies live " +
+                    "auto-discovers under " +
+                    "Documents/la-logos-models; " +
+                    "applies live " +
                     "via brain control message",
             },
             new ModuleSettingsRowDescriptor
@@ -744,12 +747,18 @@ namespace CasuDeck.LaLogos
                     continue;
                 if (all && string.IsNullOrWhiteSpace(dir))
                     continue;
+                // generic python is the settings
+                // default, not a choice: send empty so
+                // the brain keeps the venv it resolved
+                // at boot (oz jan 1 not-loaded toasts).
+                var python = ShellSettings
+                    .IsGenericPython(_settings.Python)
+                    ? "" : _settings.Python;
                 var result = string.IsNullOrWhiteSpace(dir)
                     ? await _brain.ControlAsync(
                         "unload", pipeline)
                     : await _brain.ControlAsync(
-                        "load", pipeline, dir,
-                        _settings.Python);
+                        "load", pipeline, dir, python);
                 if (_drained) return;
                 if (!result.Ok)
                     Post(() => Toast(

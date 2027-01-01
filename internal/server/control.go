@@ -177,15 +177,20 @@ func (s *Server) controlLoad(r *http.Request, req controlRequest) error {
 	if req.ModelDir != "" {
 		cfg.ModelDir = req.ModelDir
 	}
-	if req.Python != "" {
+	// generic python ("python" is the settings default)
+	// is not a choice and must not clobber the venv the
+	// brain resolved at boot (oz jan 1: sync sent the
+	// default, idempotent-load missed, workers reloaded
+	// under a bare interpreter and toasted not-loaded).
+	if req.Python != "" && !genericPython(req.Python) {
 		cfg.Python = req.Python
 	}
 	if req.Threads > 0 {
 		cfg.Threads = req.Threads
 	}
-	if cfg.ModelDir == "" {
-		return fmt.Errorf("model %q dir not set: control load needs model_dir", model)
-	}
+	// empty dir still goes to the loader: it discovers
+	// models already on the machine (Documents/
+	// la-logos-models) and errors named if none.
 	// idempotent load (dec 27 2026): the module syncs
 	// model dirs on every activate, so a shell swap
 	// re-asked for the parakeet model already resident
@@ -273,6 +278,25 @@ func sameModelConfig(a, b ModelConfig) bool {
 	}
 	return strings.EqualFold(
 		clean(a.ModelDir), clean(b.ModelDir)) &&
-		strings.EqualFold(a.Python, b.Python) &&
+		pythonEqual(a.Python, b.Python) &&
 		a.Threads == b.Threads
+}
+
+// genericPython mirrors the brain's settings-default
+// spellings; generic means nobody picked an interpreter.
+func genericPython(python string) bool {
+	switch strings.ToLower(strings.TrimSpace(python)) {
+	case "", "python", "python3", "python.exe", "python3.exe":
+		return true
+	}
+	return false
+}
+
+// pythonEqual: a generic spelling matches the resolved
+// interpreter a resident model already proved works.
+func pythonEqual(a, b string) bool {
+	if genericPython(a) || genericPython(b) {
+		return true
+	}
+	return strings.EqualFold(a, b)
 }

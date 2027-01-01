@@ -29,9 +29,9 @@ func main() {
 	python := flag.String("python", "python3", "python interpreter for the asr worker")
 	threads := flag.Int("threads", 4, "asr inference threads (4 measured faster than 6 on the lenovo)")
 	fakeText := flag.String("fake-asr", "", "scripted transcript for every take; for trying the shell without a model")
-	phonemeDir := flag.String("phoneme-model-dir", "", "zipa phoneme model dir (model.int8.onnx + tokens.txt); empty = phoneme pipelines unavailable")
+	phonemeDir := flag.String("phoneme-model-dir", "", "zipa phoneme model dir (model.int8.onnx + tokens.txt); empty = discover under Documents/la-logos-models")
 	phonemeThreads := flag.Int("phoneme-threads", 2, "zipa inference threads (bench eval/phoneme-report.md: start 2)")
-	streamingDir := flag.String("streaming-model-dir", "", "streaming zipformer model dir (encoder/decoder/joiner chunk-16-left-128 int8 + tokens.txt); empty = streaming pipeline unavailable")
+	streamingDir := flag.String("streaming-model-dir", "", "streaming zipformer model dir (encoder/decoder/joiner chunk-16-left-128 int8 + tokens.txt); empty = discover under Documents/la-logos-models")
 	streamingThreads := flag.Int("streaming-threads", 1, "streaming zipformer threads (bench eval/streaming-report.md: 1 measured)")
 	fakeStream := flag.Bool("fake-streaming", false, "scripted streaming partials; for trying the streaming pipeline without a model")
 	flag.Parse()
@@ -82,6 +82,17 @@ func main() {
 	if source != "" {
 		log.Printf("model/python from %s fallback (ini seeding lands after first dependency spawn): model-dir=%s python=%s", source, model, py)
 	}
+	// phoneme/streaming just load (oz jan 1): empty ini
+	// dirs discover the models already on the machine
+	// under Documents/la-logos-models, same fallback
+	// shape parakeet always had.
+	phoneme, streaming := resolveAuxModelDirs(*phonemeDir, *streamingDir)
+	if *phonemeDir == "" && phoneme != "" {
+		log.Printf("phoneme model dir discovered: %s", phoneme)
+	}
+	if *streamingDir == "" && streaming != "" {
+		log.Printf("streaming model dir discovered: %s", streaming)
+	}
 	recognizer := buildRecognizer(*fakeText, model, *worker, py, *threads, dir)
 
 	srv, err := server.New(st, recognizer, filepath.Join(dir, "tmp"))
@@ -98,23 +109,23 @@ func main() {
 		},
 		map[string]server.ModelConfig{
 			"parakeet":            {ModelDir: model, Python: py, Threads: *threads},
-			"zipa":                {ModelDir: *phonemeDir, Python: py, Threads: *phonemeThreads},
-			"zipformer-streaming": {ModelDir: *streamingDir, Python: py, Threads: *streamingThreads},
+			"zipa":                {ModelDir: phoneme, Python: py, Threads: *phonemeThreads},
+			"zipformer-streaming": {ModelDir: streaming, Python: py, Threads: *streamingThreads},
 		})
 	// phoneme model registers under its pipeline model
 	// name when wired; absent, phoneme/ipa-words stay
 	// defined-but-unavailable and fail loud at start.
-	if *phonemeDir != "" {
-		if zipa := buildZipaRecognizer(*phonemeDir, py, *phonemeThreads, dir); zipa != nil {
+	if phoneme != "" {
+		if zipa := buildZipaRecognizer(phoneme, py, *phonemeThreads, dir); zipa != nil {
 			srv.RegisterModel("zipa", zipa)
-			log.Printf("phoneme model registered (zipa, %s)", *phonemeDir)
+			log.Printf("phoneme model registered (zipa, %s)", phoneme)
 		}
 	}
 
-	if *streamingDir != "" || *fakeStream {
-		if sw := buildStreamingRecognizer(*streamingDir, py, *streamingThreads, dir, *fakeStream); sw != nil {
+	if streaming != "" || *fakeStream {
+		if sw := buildStreamingRecognizer(streaming, py, *streamingThreads, dir, *fakeStream); sw != nil {
 			srv.RegisterModel("zipformer-streaming", sw)
-			log.Printf("streaming model registered (zipformer-streaming, %s)", *streamingDir)
+			log.Printf("streaming model registered (zipformer-streaming, %s)", streaming)
 		}
 	}
 
@@ -223,8 +234,16 @@ func buildStreamingRecognizer(modelDir, python string, threads int, dataDir stri
 // (server guarantees); success replaces the resident
 // worker, which the server closes.
 func loadModel(name, modelDir, python string, threads int, worker, dataDir, fakeText string, fakeStream bool) (asr.Recognizer, error) {
-	if python == "" {
-		python = "python"
+	// generic python is the settings default, not a
+	// choice: resolve the venv boot would have used,
+	// never reload a worker under a bare interpreter
+	// with no sherpa_onnx (oz jan 1).
+	python = resolvePython(python)
+	if modelDir == "" {
+		modelDir = discoverAuxModelDir(name)
+	}
+	if modelDir == "" && name != "parakeet" {
+		return nil, fmt.Errorf("model %q dir not set and none discovered under Documents/la-logos-models; set its model directory in deck options", name)
 	}
 	switch name {
 	case "parakeet":
