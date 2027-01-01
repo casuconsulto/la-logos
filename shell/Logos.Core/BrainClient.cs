@@ -164,6 +164,7 @@ public sealed class BrainClient
             }
             using var stream = await resp.Content.ReadAsStreamAsync();
             using var reader = new System.IO.StreamReader(stream);
+            var takeId = "";
             string line;
             while ((line = await reader.ReadLineAsync()) != null)
             {
@@ -173,6 +174,11 @@ public sealed class BrainClient
                 var type = GetString(root, "type");
                 if (type == "segment")
                 {
+                    // provisional record id rides every
+                    // segment: saved brain-side before
+                    // this segment inserts.
+                    var segTake = GetString(root, "take_id");
+                    if (segTake.Length > 0) takeId = segTake;
                     var text = GetString(root, "text");
                     if (text.Length > 0) await onSegment(text);
                 }
@@ -194,7 +200,7 @@ public sealed class BrainClient
                         GetString(root, "error"));
                 }
             }
-            return new StopResult(false, "", "", "", 0,
+            return new StopResult(false, "", "", takeId, 0,
                 "chunked stream ended without done line");
         }
         catch (Exception ex)
@@ -279,7 +285,7 @@ public sealed class BrainClient
         }
     }
 
-    public sealed record FeedResult(bool Ok, string Partial, string[] Segments, string Text, string Error);
+    public sealed record FeedResult(bool Ok, string Partial, string[] Segments, string Text, string Error, string TakeId = "");
 
     // streaming feed: new-audio wav chunk in, live partial
     // + endpoint-closed formatted segments out.
@@ -297,13 +303,73 @@ public sealed class BrainClient
                 return new FeedResult(false, "", Array.Empty<string>(), "",
                     GetString(root, "error") is { Length: > 0 } e ? e : body);
             return new FeedResult(true, GetString(root, "partial"),
-                GetStringArray(root, "segments"), GetString(root, "text"), "");
+                GetStringArray(root, "segments"), GetString(root, "text"), "",
+                    GetString(root, "take_id"));
         }
         catch (Exception ex)
         {
             return new FeedResult(false, "", Array.Empty<string>(), "", ex.Message);
         }
     }
+
+    public sealed record TakesResult(
+        bool Ok, TakeRecord[] Takes, string Error);
+
+    // recent takes, newest first, for the recovery
+    // window. brain-down is a named error, never an
+    // empty list pretending no takes exist.
+    public async Task<TakesResult> GetTakesAsync(
+        int limit = 50)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync(
+                BaseUrl + "/takes?limit=" + limit);
+            var body = await resp.Content
+                .ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+                return new TakesResult(false,
+                    Array.Empty<TakeRecord>(),
+                    "brain answered " +
+                    (int)resp.StatusCode + ": " + body);
+            using var doc = JsonDocument.Parse(body);
+            var takes = new System.Collections.Generic
+                .List<TakeRecord>();
+            if (doc.RootElement.TryGetProperty(
+                    "takes", out var arr)
+                && arr.ValueKind == JsonValueKind.Array)
+                foreach (var el in arr.EnumerateArray())
+                    takes.Add(ParseTake(el));
+            return new TakesResult(
+                true, takes.ToArray(), "");
+        }
+        catch (Exception ex)
+        {
+            return new TakesResult(false,
+                Array.Empty<TakeRecord>(), ex.Message);
+        }
+    }
+
+    public static TakeRecord ParseTake(
+        JsonElement el) => new(
+        GetString(el, "id"),
+        GetString(el, "pipeline_id"),
+        el.TryGetProperty("started_at", out var at)
+            && at.ValueKind == JsonValueKind.String
+            && DateTimeOffset.TryParse(
+                at.GetString(), out var started)
+            ? started
+            : DateTimeOffset.MinValue,
+        GetString(el, "mode"),
+        GetString(el, "target_app"),
+        GetString(el, "raw_text"),
+        GetString(el, "cleaned_text"),
+        GetString(el, "cleanup_path"),
+        GetString(el, "status"),
+        GetString(el, "audio_file"),
+        el.TryGetProperty("duration_ms", out var dur)
+            && dur.TryGetInt64(out var durMs)
+            ? durMs : 0);
 
     private static string[] GetStringArray(JsonElement root, string name)
     {

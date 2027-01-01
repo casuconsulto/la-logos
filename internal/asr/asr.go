@@ -85,6 +85,9 @@ type StreamRecognizer interface {
 // the last partial as a segment.
 type FakeStream struct {
 	Partials []string
+	// Segments, when set, closes one segment per feed
+	// (endpoint-closed), for provisional-save tests.
+	Segments []string
 	feeds    int
 	last     string
 }
@@ -104,8 +107,13 @@ func (f *FakeStream) StreamFeed(_ context.Context, _ string) (StreamResult, erro
 	if f.feeds < len(f.Partials) {
 		f.last = f.Partials[f.feeds]
 	}
+	idx := f.feeds
 	f.feeds++
-	return StreamResult{Partial: f.last}, nil
+	var segs []string
+	if idx < len(f.Segments) && f.Segments[idx] != "" {
+		segs = []string{f.Segments[idx]}
+	}
+	return StreamResult{Partial: f.last, Segments: segs}, nil
 }
 func (f *FakeStream) StreamFlush(_ context.Context) (StreamResult, error) {
 	if f.last == "" {

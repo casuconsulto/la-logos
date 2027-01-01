@@ -49,6 +49,10 @@ type Take struct {
 	GlossaryVersion int           `json:"glossary_version"`
 	AudioFile       string        `json:"audio_file,omitempty"` // basename under audio/, empty once swept
 	AudioPinned     bool          `json:"audio_pinned"`
+	// Status: provisional (saved before insertion, take
+	// still landing) | complete | asr-failed | empty.
+	// empty on takes written before recovery existed.
+	Status string `json:"status,omitempty"`
 	DurationMS      int64         `json:"duration_ms,omitempty"`
 	ASRDecodeMS     int64         `json:"asr_decode_ms,omitempty"`
 }
@@ -217,12 +221,23 @@ func (s *Store) DecideProposal(id string, approve bool) (Proposal, error) {
 }
 
 // SaveTake writes a take record and, when audio is given, its wav.
-// The take's ID is assigned here if empty.
+// The take's ID is assigned here if empty. Saving again under the
+// same ID updates the record in place: provisional saves land before
+// insertion (chunked/streaming segments), the final save completes
+// the same take. An update without audio keeps the existing audio
+// reference and pin instead of orphaning the wav.
 func (s *Store) SaveTake(t Take, audio []byte) (Take, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t.ID == "" {
 		t.ID = newID("take-")
+	} else if len(audio) == 0 {
+		if prev, err := s.Take(t.ID); err == nil {
+			if t.AudioFile == "" {
+				t.AudioFile = prev.AudioFile
+			}
+			t.AudioPinned = t.AudioPinned || prev.AudioPinned
+		}
 	}
 	if len(audio) > 0 {
 		name := t.ID + ".wav"

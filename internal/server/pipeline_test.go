@@ -160,3 +160,48 @@ func TestStreamingPipelineFeedStopReplace(t *testing.T) {
 		t.Fatalf("dictation feed: %d, want 400", code)
 	}
 }
+
+// closed streaming segments are saved provisionally before
+// the feed returns them for insertion: /takes already holds
+// the text while the take is still recording, and stop
+// completes that same record.
+func TestStreamingFeedSavesProvisionalBeforeInsertion(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(st, asr.Fake{Text: "x"}, filepath.Join(dir, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.RegisterModel("zipformer-streaming", &asr.FakeStream{
+		Partials: []string{"HELLO", "HELLO WORLD"},
+		Segments: []string{"HELLO", ""},
+	})
+	h := srv.Handler()
+	do(t, h, "POST", "/commands/streaming.start", nil)
+	code, out := do(t, h, "POST", "/commands/streaming.feed", wav16k(1))
+	if code != 200 || len(out["segments"].([]any)) != 1 || out["take_id"] == "" {
+		t.Fatalf("feed: %d %v", code, out)
+	}
+	_, out = do(t, h, "GET", "/takes", nil)
+	takes := out["takes"].([]any)
+	if len(takes) != 1 {
+		t.Fatalf("provisional takes = %v", takes)
+	}
+	take := takes[0].(map[string]any)
+	if take["status"] != "provisional" || take["cleaned_text"] != "hello" {
+		t.Fatalf("provisional record: %v", take)
+	}
+	provisionalID := take["id"]
+	code, out = do(t, h, "POST", "/commands/streaming.stop", wav16k(2))
+	if code != 200 || out["take_id"] != provisionalID {
+		t.Fatalf("stop completes provisional: %d %v", code, out)
+	}
+	_, out = do(t, h, "GET", "/takes", nil)
+	takes = out["takes"].([]any)
+	if len(takes) != 1 || takes[0].(map[string]any)["status"] != "complete" {
+		t.Fatalf("completed takes = %v", takes)
+	}
+}

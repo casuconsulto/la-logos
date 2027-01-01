@@ -740,3 +740,100 @@ public class PipelineTests
             edges.Dispatch(HoldEdges.PressAction, 2000));
     }
 }
+
+public class TakeRecoveryTests
+{
+    private static TakeRecord Take(
+        string cleaned = "hello world",
+        string raw = "Hello world.",
+        string status = "complete") => new(
+        "take-20270101-120000-abcdef", "dictation",
+        new DateTimeOffset(2027, 1, 1, 12, 0, 0,
+            TimeSpan.Zero),
+        "hold", "dia", raw, cleaned, "rules", status,
+        "take-20270101-120000-abcdef.wav", 4200);
+
+    [Fact]
+    public void ToastRouteCarriesIdOnly()
+    {
+        Assert.Equal(
+            "logos:take-20270101-120000-abcdef",
+            TakeRecovery.ToastRoute(
+                "take-20270101-120000-abcdef"));
+        // no id: falls back to the plain error route,
+        // never a route with take text in it.
+        Assert.Equal("error",
+            TakeRecovery.ToastRoute(""));
+        Assert.Equal("error",
+            TakeRecovery.ToastRoute(null));
+    }
+
+    [Fact]
+    public void OpenActionParsesAndRejectsPaths()
+    {
+        Assert.True(TakeRecovery.TryParseOpenAction(
+            "logos-take-open:take-1", out var id));
+        Assert.Equal("take-1", id);
+        Assert.False(TakeRecovery.TryParseOpenAction(
+            "logos-take-open:", out _));
+        Assert.False(TakeRecovery.TryParseOpenAction(
+            "logos-take-open:../etc", out _));
+        Assert.False(TakeRecovery.TryParseOpenAction(
+            "logos-status", out _));
+    }
+
+    [Fact]
+    public void TextPrefersCleanedFallsBackRaw()
+    {
+        Assert.Equal("hello world", Take().Text);
+        Assert.Equal("Hello world.",
+            Take(cleaned: "").Text);
+        Assert.False(Take(cleaned: "", raw: "")
+            .HasText);
+    }
+
+    [Fact]
+    public void RowLabelNamesStatusAndPreview()
+    {
+        var row = TakeRecovery.RowLabel(
+            Take(status: "provisional"));
+        Assert.Contains("[provisional]", row);
+        Assert.Contains("hello world", row);
+        Assert.DoesNotContain("[complete]",
+            TakeRecovery.RowLabel(Take()));
+        Assert.Contains("(no text",
+            TakeRecovery.RowLabel(
+                Take(cleaned: "", raw: "")));
+    }
+
+    [Fact]
+    public void DetailCarriesIdStatusAndRaw()
+    {
+        var detail = TakeRecovery.Detail(Take());
+        Assert.Contains(
+            "take-20270101-120000-abcdef", detail);
+        Assert.Contains("status: complete", detail);
+        Assert.Contains("raw: Hello world.", detail);
+    }
+
+    [Fact]
+    public void BrainTakeJsonParses()
+    {
+        using var doc = System.Text.Json
+            .JsonDocument.Parse(
+                "{\"id\":\"take-9\"," +
+                "\"pipeline_id\":\"streaming\"," +
+                "\"started_at\":\"2027-01-01T18:00:00Z\"," +
+                "\"mode\":\"toggle\"," +
+                "\"cleaned_text\":\"hi there\"," +
+                "\"status\":\"provisional\"," +
+                "\"duration_ms\":1500}");
+        var take = BrainClient.ParseTake(
+            doc.RootElement);
+        Assert.Equal("take-9", take.Id);
+        Assert.Equal("streaming", take.PipelineId);
+        Assert.Equal("hi there", take.Text);
+        Assert.Equal("provisional", take.Status);
+        Assert.Equal(1500, take.DurationMs);
+    }
+}

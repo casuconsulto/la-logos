@@ -103,7 +103,7 @@ returns 422 `{"code":"empty_take","take_id":...}`, preview of an
 empty window returns empty provisional text, and the module discards
 too-short takes client-side with a plain-language toast. insertion is the module's: clipboard paste with
 save/restore, key injection fallback per app, failure loud and
-recoverable (the text is in the stop response and in `GET /takes`).
+recoverable (the text is saved before insertion and in `GET /takes`; failure toasts route `logos:<take-id>` to the recovery window).
 
 ## caps lock gestures (la.keys hold bind)
 
@@ -156,7 +156,7 @@ no tray icon, no settings window of its own.
 
 - `GET /status` — `state` (idle/recording), `asr_ready`, glossary
   version, pipeline definitions, processor stages.
-- `GET /takes?limit=N`, `GET /takes/{id}` — take history, newest first.
+- `GET /takes?limit=N`, `GET /takes/{id}` — take history, newest first. records carry `status`: provisional (saved before segment insertion) | complete | asr-failed | empty | cancelled.
   raw and cleaned text, cleanup path, glossary version, audio reference.
 - `POST /takes/{id}/pin` `{"pinned":true}` — keep audio past 7 days.
 - `GET /glossary`, `POST /glossary/proposals` `{"variant","canonical"}`,

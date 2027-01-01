@@ -97,6 +97,19 @@ namespace CasuDeck.LaLogos
             });
             list.Add(new ModuleCommandDescriptor
             {
+                Id = "logos.takes",
+                Module = "logos",
+                Title = "recent dictation takes",
+                Description =
+                    "recover a take: list, copy, " +
+                    "re-insert",
+                Action = "logos-takes",
+                Keywords =
+                    "dictation takes history recover " +
+                    "lost copy reinsert",
+            });
+            list.Add(new ModuleCommandDescriptor
+            {
                 Id = HoldEdges.StatusId,
                 Module = "logos",
                 Title = "dictation status",
@@ -289,6 +302,8 @@ namespace CasuDeck.LaLogos
         private bool _micOk;
         private OverlayWindow? _overlay;
         private IModuleWindowHandle? _overlayHandle;
+        private TakesWindow? _takesWindow;
+        private IModuleWindowHandle? _takesHandle;
         private Dispatcher? _dispatcher;
 
         private bool _capturingTake;
@@ -299,6 +314,8 @@ namespace CasuDeck.LaLogos
         private int _feedCursor;
         private int _streamInsertedChars;
         private bool _streamInsertedAny;
+        private string? _streamInsertError;
+        private string _streamTakeId = "";
         private bool _feeding;
         private int _previewTicks;
         private double _peak;
@@ -506,8 +523,17 @@ namespace CasuDeck.LaLogos
                 Apply(edge.Value);
                 return null;
             }
+            if (TakeRecovery.TryParseOpenAction(
+                    action, out var openTakeId))
+            {
+                _ = ShowTakesAsync(openTakeId);
+                return null;
+            }
             switch (action)
             {
+                case "logos-takes":
+                    _ = ShowTakesAsync(null);
+                    return null;
                 case "logos-toggle":
                     return Toggle();
                 case "logos-cancel":
@@ -631,6 +657,10 @@ namespace CasuDeck.LaLogos
             _overlay = null;
             _overlayHandle?.Dispose();
             _overlayHandle = null;
+            _takesWindow?.CloseForReal();
+            _takesWindow = null;
+            _takesHandle?.Dispose();
+            _takesHandle = null;
             SetChip(null, "");
             _active = false;
             _host?.Log("la.logos drained");
@@ -909,6 +939,75 @@ namespace CasuDeck.LaLogos
                 error ? "error" : "info");
         }
 
+        // take toast: click opens the recovery window on
+        // this take (deck route logos:<id> ->
+        // logos-take-open:<id>). the notification is a
+        // door, not a dead end oz has to search past.
+        private void ToastTake(string title, string body,
+            string takeId)
+        {
+            _host?.Log("la.logos: " + title + " — " + body);
+            _host?.ShowToast(title, body,
+                TakeRecovery.ToastRoute(takeId),
+                "error");
+        }
+
+        private async Task ShowTakesAsync(
+            string? selectTakeId)
+        {
+            if (_host == null || _drained) return;
+            if (_takesWindow == null)
+            {
+                _takesWindow = new TakesWindow(
+                    () => _brain.GetTakesAsync(50),
+                    ReinsertTakeAsync);
+                _takesHandle = _host.RegisterWindow(
+                    _takesWindow,
+                    new ModuleWindowDescriptor
+                    {
+                        Key = "logos-takes",
+                        Title = "la.logos takes",
+                        DefaultPinned = false,
+                        HideOnFullscreen = true,
+                        ClickThrough = false,
+                    });
+            }
+            await _takesWindow.ShowTakesAsync(
+                selectTakeId);
+        }
+
+        // re-insert from recovery: window already hid;
+        // countdown gives oz time to click the target
+        // field, then the same focus-gated inserter the
+        // take itself used. failure toasts back to the
+        // same take, recoverable again.
+        private async Task<string> ReinsertTakeAsync(
+            TakeRecord take)
+        {
+            Toast("la.logos: re-inserting take",
+                "click the target field — inserting " +
+                "in 3s. take " + take.Id,
+                error: false);
+            await Task.Delay(3000);
+            if (_drained)
+                return "generation drained; take " +
+                    take.Id + " still in recent takes";
+            var ins = await Inserter.InsertAsync(
+                take.Text, _settings.FocusGate);
+            if (ins.Ok)
+            {
+                _host?.Log("la.logos: re-inserted take " +
+                    take.Id + " via " + ins.How);
+                return "re-inserted take " + take.Id;
+            }
+            ToastTake(
+                "la.logos: re-insert failed, text kept",
+                ins.Error + " — click to open take " +
+                take.Id + " and copy or retry.",
+                take.Id);
+            return "re-insert failed: " + ins.Error;
+        }
+
         private void UpdateChip()
         {
             if (_capturingTake)
@@ -1033,6 +1132,8 @@ namespace CasuDeck.LaLogos
             _feedCursor = 0;
             _streamInsertedChars = 0;
             _streamInsertedAny = false;
+            _streamInsertError = null;
+            _streamTakeId = "";
             _capturingTake = true;
             _takeStartedUtc = DateTime.UtcNow;
             var target = Native.ForegroundApp();
@@ -1128,6 +1229,8 @@ namespace CasuDeck.LaLogos
                 var feed = await _brain.FeedAsync(
                     wav, _takePipeline);
                 if (!feed.Ok || _drained) return;
+                if (feed.TakeId.Length > 0)
+                    _streamTakeId = feed.TakeId;
                 foreach (var segment in feed.Segments)
                 {
                     if (segment.Length == 0) continue;
@@ -1139,6 +1242,8 @@ namespace CasuDeck.LaLogos
                         _streamInsertedChars +=
                             segment.Length;
                     }
+                    else
+                        _streamInsertError = ins.Error;
                 }
                 if (_overlay != null
                     && _settings.OverlayEnabled
@@ -1239,13 +1344,13 @@ namespace CasuDeck.LaLogos
                 if (_drained) return;
                 if (!sresult.Ok)
                 {
-                    Toast(
+                    ToastTake(
                         "la.logos: transcription failed, " +
                         "audio kept",
-                        sresult.Error + " — take " +
-                        sresult.TakeId +
-                        " kept in the brain.",
-                        error: true);
+                        sresult.Error + " — click to " +
+                        "open take " + sresult.TakeId +
+                        " in recent takes.",
+                        sresult.TakeId);
                     return;
                 }
                 foreach (var segment in
@@ -1261,7 +1366,19 @@ namespace CasuDeck.LaLogos
                         _streamInsertedChars +=
                             segment.Length;
                     }
+                    else
+                        _streamInsertError = ins.Error;
                 }
+                if (_streamInsertError != null)
+                    ToastTake(
+                        "la.logos: insertion failed, " +
+                        "text kept",
+                        _streamInsertError +
+                        " — click to open the take " +
+                        "and copy or re-insert it.",
+                        sresult.TakeId.Length > 0
+                            ? sresult.TakeId
+                            : _streamTakeId);
                 if (_settings.StreamingFinalReplace
                     && sresult.ReplaceText.Length > 0
                     && _streamInsertedAny)
@@ -1294,6 +1411,14 @@ namespace CasuDeck.LaLogos
                             "skipped, focus not " +
                             "editable (" +
                             replaceDecision.Reason + ")");
+                        ToastTake(
+                            "la.logos: final replace " +
+                            "skipped, text kept",
+                            "focus not editable (" +
+                            replaceDecision.Reason +
+                            ") — streamed text left in " +
+                            "place; click to open the take.",
+                            sresult.TakeId);
                     }
                 }
                 if (sendEnter && _streamInsertedAny)
@@ -1344,17 +1469,15 @@ namespace CasuDeck.LaLogos
             }
             if (!result.Ok)
             {
-                Toast(
+                ToastTake(
                     "la.logos: transcription failed, " +
                     "audio kept",
                     (string.IsNullOrEmpty(result.Error)
                         ? "asr unavailable"
                         : result.Error)
-                    + (string.IsNullOrEmpty(result.TakeId)
-                        ? ""
-                        : " — take " + result.TakeId +
-                          " kept in the brain."),
-                    error: true);
+                    + " — click to open the take " +
+                      "in recent takes.",
+                    result.TakeId);
                 return;
             }
             if (_settings.ChunkedDecode && pipeline.Insert)
@@ -1364,11 +1487,13 @@ namespace CasuDeck.LaLogos
                 // only after the last segment landed.
                 if (insertError != null)
                 {
-                    Toast(
+                    ToastTake(
                         "la.logos: insertion failed, text kept",
-                        insertError + " — text is in take " +
-                        result.TakeId + ": " + result.Text,
-                        error: true);
+                        insertError + " — click to open " +
+                        "the take and copy or re-insert: " +
+                        TakeRecovery.Preview(
+                            result.Text, 120),
+                        result.TakeId);
                     return;
                 }
                 if (sendEnter && insertedAny)
@@ -1396,11 +1521,16 @@ namespace CasuDeck.LaLogos
                     result.Text, _settings.FocusGate);
             if (!inserted.Ok)
             {
-                Toast(
+                // the unfocused-submit case (oz jan 1):
+                // text saved before insertion, toast
+                // click opens it for copy/re-insert.
+                ToastTake(
                     "la.logos: insertion failed, text kept",
-                    inserted.Error + " — text is in take " +
-                    result.TakeId + ": " + result.Text,
-                    error: true);
+                    inserted.Error + " — click to open " +
+                    "the take and copy or re-insert: " +
+                    TakeRecovery.Preview(
+                        result.Text, 120),
+                    result.TakeId);
                 return;
             }
             // enter-ended take: end + send.

@@ -161,6 +161,12 @@ three layers, same as research.md, with layer 3 as roadmap:
      than records forever.
    - insertion: clipboard paste with clipboard save/restore, key-injection fallback per app.
      insertion failure must be loud and recoverable (text stays available), never silent loss.
+     take recovery (oz 2027-01-01): every take is saved before insertion -- one-block
+     at stop, chunked/streaming segments provisionally under a stable id the final
+     save completes. insertion/transcription failure toasts carry route logos:<take-id>;
+     click opens the recent-takes window on that take (list/detail/copy/re-insert with
+     a 3s target-focus countdown). palette command logos.takes opens the same window.
+     unfocused submit is recoverable from the toast, never a disk search.
    - settings are declared rows in the deck options surface; status rides the
      bar chip + toasts. no tray icon, no settings window of its own.
    - brain dependency declared in code + module manifest (contract 16,

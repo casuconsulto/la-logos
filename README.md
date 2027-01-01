@@ -7,7 +7,7 @@ leaves the machine.
 
 la.logos is an injectable casu-deck module with a declared
 dependency: the go brain sidecar serves the dictation command
-endpoints with resident speech recognition, cleanup, take history,
+endpoints with resident speech recognition, cleanup, take history with recovery (saved before insertion; failure toast opens the take for copy/re-insert),
 and the glossary, and the module owns the caps lock gestures,
 capture, overlay, and text insertion, driving the brain over
 `docs/module-contract.md`. both halves build and test in ci on

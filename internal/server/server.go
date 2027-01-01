@@ -92,6 +92,10 @@ type recording struct {
 	cleanedParts []string
 	stageParts   map[string][]string
 	decodeMS     int64
+	// takeID is assigned at the first provisional save,
+	// before any segment reaches insertion, and the
+	// final save completes that same record.
+	takeID string
 }
 
 func New(st *store.Store, rec asr.Recognizer, tmpDir string) (*Server, error) {
@@ -134,6 +138,41 @@ func stageOutputs(res pipeline.Result) []store.StageOutput {
 	out := make([]store.StageOutput, len(res.Stages))
 	for i, st := range res.Stages {
 		out[i] = store.StageOutput{Stage: st.Stage, Text: st.Text, Note: st.Note}
+	}
+	return out
+}
+
+// saveProvisional persists the take-so-far under a stable
+// id before its text is handed to the module for insertion
+// (oz jan 1: unfocused submit lost the take; recovery
+// starts with the record existing before insertion, not
+// after). chunked passes the full audio; streaming passes
+// nil (deltas only) and the final save attaches the wav.
+func (s *Server) saveProvisional(rec *recording, def pipeline.Definition, rawText, cleanedText string, stages []store.StageOutput, audio []byte, durationMS int64) (string, error) {
+	_, version := s.store.Glossary()
+	take, err := s.store.SaveTake(store.Take{
+		ID:        rec.takeID,
+		StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
+		Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
+		StageOutputs: stages,
+		RawText:      rawText, CleanedText: cleanedText,
+		CleanupPath: "provisional", GlossaryVersion: version,
+		DurationMS: durationMS, ASRDecodeMS: rec.decodeMS,
+		Status: "provisional",
+	}, audio)
+	if err != nil {
+		return "", err
+	}
+	rec.takeID = take.ID
+	return take.ID, nil
+}
+
+func takeStagesFor(def pipeline.Definition, parts map[string][]string) []store.StageOutput {
+	var out []store.StageOutput
+	for _, name := range def.Stages {
+		out = append(out, store.StageOutput{
+			Stage: name, Text: strings.Join(nonEmpty(parts[name]), " "),
+		})
 	}
 	return out
 }
@@ -304,13 +343,24 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request, def pipelin
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request, def pipeline.Definition) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.recording == nil {
+		s.mu.Unlock()
 		writeError(w, http.StatusConflict, fmt.Errorf("no take is recording"))
 		return
 	}
+	rec := s.recording
 	s.recording = nil
-	writeJSON(w, http.StatusOK, map[string]any{"state": "idle", "discarded": true, "pipeline": def.ID})
+	s.mu.Unlock()
+	if rec.takeID != "" {
+		// segments may already have inserted; the record
+		// stays recoverable, marked cancelled.
+		if take, err := s.store.Take(rec.takeID); err == nil {
+			take.Status = "cancelled"
+			take.StoppedAt = time.Now().UTC()
+			_, _ = s.store.SaveTake(take, nil)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": "idle", "discarded": true, "pipeline": def.ID, "take_id": rec.takeID})
 }
 
 // readWavBody stores the request's wav body in a temp file for the
@@ -408,7 +458,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, def pipeline
 		take, saveErr := s.store.SaveTake(store.Take{
 			StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
 			Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
-			CleanupPath: "asr-failed", DurationMS: durationMS,
+			CleanupPath: "asr-failed", DurationMS: durationMS, Status: "asr-failed",
 		}, audio)
 		if saveErr != nil {
 			writeError(w, http.StatusInternalServerError, saveErr)
@@ -432,7 +482,7 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, def pipeline
 		Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
 		StageOutputs: stageOutputs(run),
 		RawText:      result.Text, CleanedText: cleaned, CleanupPath: cleanupPath,
-		GlossaryVersion: version, DurationMS: durationMS, ASRDecodeMS: result.DecodeMS,
+		GlossaryVersion: version, DurationMS: durationMS, ASRDecodeMS: result.DecodeMS, Status: "complete",
 	}, audio)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -461,6 +511,17 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request, def pipeline
 func (s *Server) handleStopChunked(w http.ResponseWriter, r *http.Request, rec *recording, def pipeline.Definition, audio []byte, durationMS int64) {
 	samples := wavSamples16(audio)
 	segments := splitSegments(samples)
+	recog, err := s.recognizerFor(def)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	// provisional record (with audio) exists before the
+	// first segment is emitted for insertion.
+	if _, err := s.saveProvisional(rec, def, "", "", nil, audio, durationMS); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
@@ -470,12 +531,6 @@ func (s *Server) handleStopChunked(w http.ResponseWriter, r *http.Request, rec *
 		if flusher != nil {
 			flusher.Flush()
 		}
-	}
-
-	recog, err := s.recognizerFor(def)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err)
-		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
 	defer cancel()
@@ -515,8 +570,20 @@ func (s *Server) handleStopChunked(w http.ResponseWriter, r *http.Request, rec *
 		if text != "" && i < len(segments)-1 {
 			text += " "
 		}
+		// cumulative text saved before this segment is
+		// emitted: insertion can fail or land nowhere,
+		// the take is already recoverable.
+		rec.decodeMS = totalDecodeMS
+		if _, err := s.saveProvisional(rec, def,
+			strings.Join(nonEmpty(append([]string{}, rawParts...)), " "),
+			strings.Join(nonEmpty(append([]string{}, cleanedParts...)), " "),
+			takeStagesFor(def, stageParts), nil, durationMS); err != nil {
+			decodeErr = err
+			break
+		}
 		emit(map[string]any{
 			"type": "segment", "index": i, "segments": len(segments),
+			"take_id": rec.takeID,
 			"pipeline": def.ID, "sink": def.Sink, "insert": def.Insert,
 			"stages": run.Stages,
 			"text":   text, "raw_text": result.Text,
@@ -529,18 +596,19 @@ func (s *Server) handleStopChunked(w http.ResponseWriter, r *http.Request, rec *
 	if decodeErr != nil {
 		cleanupPath = "asr-failed"
 	}
-	var takeStages []store.StageOutput
-	for _, name := range def.Stages {
-		takeStages = append(takeStages, store.StageOutput{
-			Stage: name, Text: strings.Join(nonEmpty(stageParts[name]), " "),
-		})
+	takeStages := takeStagesFor(def, stageParts)
+	status := "complete"
+	if decodeErr != nil {
+		status = "asr-failed"
 	}
 	take, saveErr := s.store.SaveTake(store.Take{
+		ID:        rec.takeID,
 		StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
 		Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
 		StageOutputs: takeStages,
 		RawText:      rawText, CleanedText: cleanedText, CleanupPath: cleanupPath,
 		GlossaryVersion: version, DurationMS: durationMS, ASRDecodeMS: totalDecodeMS,
+		Status: status,
 	}, audio)
 	if saveErr != nil {
 		emit(map[string]any{"type": "error", "error": saveErr.Error()})
@@ -578,7 +646,7 @@ func (s *Server) saveEmptyTake(w http.ResponseWriter, rec *recording, audio []by
 	take, err := s.store.SaveTake(store.Take{
 		StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
 		Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: rec.pipeline,
-		CleanupPath: "empty-take", DurationMS: durationMS,
+		CleanupPath: "empty-take", DurationMS: durationMS, Status: "empty",
 	}, audio)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -625,7 +693,8 @@ func (s *Server) formatSegments(rec *recording, def pipeline.Definition, rawSegm
 // chunk of new audio in, live partial (formatted through
 // the stages, overlay only) plus any endpoint-closed
 // formatted segments out. the module inserts segments as
-// they land; nothing here is stored until stop.
+// they land; closed segments are saved provisionally
+// before this returns, final stop completes the record.
 func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request, def pipeline.Definition) {
 	s.mu.Lock()
 	rec := s.recording
@@ -673,7 +742,20 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request, def pipeline
 	}
 	joined := strings.Join(nonEmpty(append(
 		append([]string{}, rec.cleanedParts...), partial)), " ")
+	// closed segments insert module-side as soon as this
+	// returns: cumulative take saved first, same id the
+	// final stop completes.
+	if len(segments) > 0 {
+		if _, err := s.saveProvisional(rec, def,
+			strings.Join(nonEmpty(append([]string{}, rec.rawParts...)), " "),
+			strings.Join(nonEmpty(append([]string{}, rec.cleanedParts...)), " "),
+			takeStagesFor(def, rec.stageParts), nil, 0); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"take_id":  rec.takeID,
 		"pipeline": def.ID, "sink": def.Sink, "insert": def.Insert,
 		"partial": partial, "segments": segments,
 		"text": joined, "provisional": true,
@@ -703,9 +785,13 @@ func (s *Server) handleStopStreaming(w http.ResponseWriter, r *http.Request, rec
 	res, err := sr.StreamFlush(ctx)
 	if err != nil {
 		take, saveErr := s.store.SaveTake(store.Take{
+			ID:        rec.takeID,
 			StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
 			Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
-			CleanupPath: "asr-failed", DurationMS: durationMS,
+			RawText:      strings.Join(nonEmpty(rec.rawParts), " "),
+			CleanedText:  strings.Join(nonEmpty(rec.cleanedParts), " "),
+			CleanupPath:  "asr-failed", DurationMS: durationMS,
+			Status: "asr-failed",
 		}, audio)
 		if saveErr != nil {
 			writeError(w, http.StatusInternalServerError, saveErr)
@@ -726,20 +812,17 @@ func (s *Server) handleStopStreaming(w http.ResponseWriter, r *http.Request, rec
 	// keep the space shape uniform for the inserter.
 	rawText := strings.Join(nonEmpty(rec.rawParts), " ")
 	cleanedText := strings.Join(nonEmpty(rec.cleanedParts), " ")
-	var takeStages []store.StageOutput
-	for _, name := range def.Stages {
-		takeStages = append(takeStages, store.StageOutput{
-			Stage: name, Text: strings.Join(nonEmpty(rec.stageParts[name]), " "),
-		})
-	}
+	takeStages := takeStagesFor(def, rec.stageParts)
 	_, version := s.store.Glossary()
 	take, err := s.store.SaveTake(store.Take{
+		ID:        rec.takeID,
 		StartedAt: rec.startedAt, StoppedAt: time.Now().UTC(),
 		Mode: rec.mode, TargetApp: rec.targetApp, PipelineID: def.ID,
 		StageOutputs: takeStages,
 		RawText:      rawText, CleanedText: cleanedText,
 		CleanupPath: "streaming", GlossaryVersion: version,
 		DurationMS: durationMS, ASRDecodeMS: rec.decodeMS,
+		Status: "complete",
 	}, audio)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)

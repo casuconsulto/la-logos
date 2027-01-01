@@ -118,9 +118,20 @@ func TestChunkedStopStreamsSegmentsInOrder(t *testing.T) {
 	if done["type"] != "done" || done["text"] != want || done["take_id"] == nil {
 		t.Fatalf("done line: %v", done)
 	}
+	// every segment line carried the provisional take id:
+	// the record existed before insertion, and the final
+	// save completed that same record, not a second one.
+	for i := 0; i < 3; i++ {
+		if lines[i]["take_id"] != done["take_id"] {
+			t.Fatalf("segment %d take_id %v, want %v", i, lines[i]["take_id"], done["take_id"])
+		}
+	}
 	_, out := do(t, h, "GET", "/takes", nil)
+	if len(out["takes"].([]any)) != 1 {
+		t.Fatalf("takes = %v, want exactly the one completed record", out["takes"])
+	}
 	take := out["takes"].([]any)[0].(map[string]any)
-	if take["cleaned_text"] != want || take["cleanup_path"] != "chunked" {
+	if take["cleaned_text"] != want || take["cleanup_path"] != "chunked" || take["status"] != "complete" {
 		t.Fatalf("take record: %v", take)
 	}
 }
