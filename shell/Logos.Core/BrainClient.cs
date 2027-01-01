@@ -352,7 +352,7 @@ public sealed class ShellSettings
     // the settings default spellings: nobody picked an
     // interpreter, so generic must never clobber the
     // venv the brain resolved at boot (oz jan 1).
-    public static bool IsGenericPython(string? python) =>
+    public static bool IsGenericPython(string python) =>
         string.IsNullOrWhiteSpace(python)
         || python.Trim().ToLowerInvariant() is
             "python" or "python3"
